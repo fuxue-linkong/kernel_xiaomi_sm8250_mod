@@ -118,31 +118,39 @@ echo "TARGET_DEVICE: $TARGET_DEVICE"
 if [ $KSU_ENABLE -eq 1 ]; then
     echo "KSU is enabled (BakaSU)"
     # ReSukiSU 已更名为 BakaSU（同一项目，仓库迁移至 Baka-SU/BakaSU）。
-    # 锁定到固定 commit（2026-11-28 main）以保证构建可复现。
-    # 相对上一版（7b65bde，2026-11-16）的变化与 4.19 适配核验：
-    # - 27 个上游提交，其中 16 条 kernel 相关，主线是 selinux_hide 重构：
-    #   feature/selinux_hide.c 拆为 feature/selinux_hide/ 目录，auto 与 susfs 两条
-    #   实现分文件（selinux_hide_auto.c / selinux_hide_susfs.c），Kbuild 路径随之
-    #   改为 feature/selinux_hide/selinux_hide.o。
-    # - inline_hook_check.mk / manual_hook_check.mk 与上一版完全一致，8 个挂点要求
-    #   不变（fs/stat.c 的 ksu_handle_vfs_fstat 等均已就位）。
-    # - susfs_compat.mk 仅缩进调整；本内核无 ksu_selinux_hide_running 与
-    #   ksu_install_su_fd，两个兼容宏仍不定义，4.19 + SUSFS v2.4.0 继续走 auto 路径。
-    # - 新增 inode_setxattr LSM hook（PR #3996）：4.19 无 include/linux/lsm_hook_defs.h，
-    #   但该 hook 只出现在 <4.2 的手动 ops 分支；4.19 走 security_add_hooks，且
-    #   inode_setxattr_fn 是 BakaSU 自有 typedef、auto 路径用 KSU_LSM_HOOK_INIT 做符号
-    #   解析，不依赖内核 typedef，故无需内核侧改动。
-    # - static_export_check.mk 新增 latest_granting / inode_doinit_with_dentry 的非
-    #   static 检查，只在无 struct selinux_state 的老内核执行；本内核 4.19 有
-    #   selinux_state，不触发。
-    # - kernel_compat.mk 新增 5.12/6.3 inode_setxattr 原型探测（4.19 老原型不命中）、
-    #   LABEL_INITIALIZED（4.5+，命中）与 audit_context()（4.18+，命中）。
-    # - Kconfig 新增 KSU_SUSFS_PRIORITY_UID_FILTER（depends on KSU_SUSFS，默认 y），
-    #   由下面的 -e KSU_SUSFS 自动带出，内核侧不支持也只是空特性。
-    # - patch_sucompat.py 锚点已对新版 sucompat.c 核验，仍精确匹配。
+    # 锁定到固定 commit（2026-12-26 main）以保证构建可复现。
+    # 相对上一版（99ff0a2，2026-11-28）的变化与 4.19 适配核验：
+    # - 64 个上游提交，其中 30 条 kernel 相关。主线：
+    #   UID 策略快照/事件通知（新增 policy/uid_policy.c，用 anon_inode_getfd 等
+    #   4.19 全可用，eventpoll.h include 已由上游修复）；selinux_hide 改为运行时
+    #   符号解析（security_validate_transition/cap_capable/audit_log_n_untrustedstring
+    #   走 kallsyms 函数指针，4.19 原型分支正确，解析失败优雅降级到原函数）；
+    #   preinit_runner 链接兜底（ld.gold 无 noseparate-code 时回退，并对
+    #   mmap_min_addr>0 的老内核加 -Ttext=0x18000，修复 4.19 panic）。
+    # - inline_hook_check.mk / manual_hook_check.mk / susfs_compat.mk / setup.sh
+    #   与上一版完全一致，8 个挂点要求不变（fs/stat.c 的 ksu_handle_vfs_fstat 等）。
+    # - static_export_check.mk 的 inode_doinit_with_dentry 检查改为无条件执行：
+    #   grep 要求 hooks.c 含 "static int inode_doinit_with_dentry"，本内核
+    #   hooks.c:239/1487 满足，检查通过；latest_granting 等仍只查无 selinux_state 内核。
+    # - kernel_compat.mk 新增 strscpy(4.3+)/strscpy_pad(5.2+)/alloc_anon_inode(3.13+)/
+    #   alloc_file_pseudo(4.19+) 探测，都有版本 fallback：本内核 string.h 有
+    #   strscpy/strscpy_pad、fs.h 有 alloc_anon_inode，均命中；alloc_file_pseudo
+    #   声明在 file.h，fs.h 探测不命中，但 4.19+ 按版本号直接使用该函数，本内核
+    #   fs/file_table.c 已 EXPORT_SYMBOL 且 file_wrapper.c include 了 file.h，无影响。
+    # - file_wrapper.c 的 >=4.19 分支并入 #else（4.19 代码路径不变），并补 fput
+    #   修复 wrapped file 引用泄漏；linux/aio.h 本内核存在。
+    # - Kbuild：uid_policy.o 新增；dynamic_manager.o 只在 CONFIG_KSU_MULTI_MANAGER_
+    #   SUPPORT 下编译（本仓库未开）；移除 -Wno-implicit-function-declaration /
+    #   -Wno-int-conversion 告警抑制（上游已清理隐式声明）。
+    # - Kconfig：删除 KSU_TOOLKIT_SUPPORT（本仓库未启用）；KSU_SUSFS_HIDE_KSU_SUSFS_
+    #   SYMBOLS 默认 y → n，为保持旧构建行为（/proc/kallsyms 隐藏 ksu/susfs 符号，
+    #   本仓库 susfs 为运行时过滤实现，见 kernel/kallsyms.c），在下方 scripts/config
+    #   显式 -e；KSU_SUSFS_PRIORITY_UID_FILTER 默认 y 不变，仍由 -e KSU_SUSFS 自动带出。
+    # - patch_sucompat.py 锚点已对新版 sucompat.c 实测通过（签名与 static_branch
+    #   锚点未动，仅 include 顺序调整、去日志与 PT_REGS_SET_SYSCALL_PARM1 宏化）。
     # Update BAKASU_COMMIT when bumping BakaSU.
     # 上游 setup.sh 会在 drivers/ 下建立 kernelsu 软链接，并追加 CONFIG_KSU 的 Makefile/Kconfig 条目。
-    BAKASU_COMMIT=99ff0a27ca5477180da6d70e7387b91b0a9aa5b7
+    BAKASU_COMMIT=591cb52819a0c2fb5f4e3d1cf239eba5a201a842
     curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$BAKASU_COMMIT"
 
     # BakaSU 上游 sucompat 的 SUSFS 版 ksu_handle_faccessat 仍缺少 uid 校验，
@@ -198,9 +206,12 @@ make $MAKE_ARGS ${TARGET_DEVICE}_defconfig
 scripts/config --file out/.config -d DEBUG_INFO
 
 if [ $KSU_ENABLE -eq 1 ]; then
+    # KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS 上游默认已改为 n，显式开启以保持
+    # /proc/kallsyms 隐藏 ksu/susfs 符号的旧行为（见上方 BAKASU_COMMIT 注释）。
     scripts/config --file out/.config \
     -e KSU \
     -e KSU_SUSFS \
+    -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
     -e KSU_MANUAL_HOOK
 else
     scripts/config --file out/.config -d KSU
@@ -321,9 +332,12 @@ make $MAKE_ARGS ${TARGET_DEVICE}_defconfig
 scripts/config --file out/.config -d DEBUG_INFO
 
 if [ $KSU_ENABLE -eq 1 ]; then
+    # KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS 上游默认已改为 n，显式开启以保持
+    # /proc/kallsyms 隐藏 ksu/susfs 符号的旧行为（见上方 BAKASU_COMMIT 注释）。
     scripts/config --file out/.config \
     -e KSU \
     -e KSU_SUSFS \
+    -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
     -e KSU_MANUAL_HOOK
 else
     scripts/config --file out/.config -d KSU
